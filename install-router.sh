@@ -2,7 +2,8 @@
 # install-router.sh -- install, upgrade or remove the GL-E5800 touch dashboard.
 #
 # RUNS ON THE ROUTER. Needs nothing but busybox (sh, wget, tar, sha256sum)
-# and opkg. No git, no scp, no second machine:
+# plus opkg (OpenWrt 24.10 and older) or apk (OpenWrt 25.12+). No git, no scp,
+# no second machine:
 #
 #   wget -qO- https://raw.githubusercontent.com/wickedyoda/gl-e5800-dashboard/main/install-router.sh | sh
 #
@@ -22,7 +23,7 @@
 #   --switch          hand the physical screen over once installed
 #   --uninstall       remove the package and its runtime state
 #   --doctor          report environment/dependency problems and exit
-#   --feed            add this project's opkg feed to /etc/opkg/customfeeds.conf
+#   --feed            add this project's feed (opkg customfeeds.conf or apk repositories.d)
 #   --dry-run         print every action without changing anything
 #   --force           proceed on a device that is not a GL-E5800
 #
@@ -37,6 +38,7 @@ PKG_NAME="${PKG_NAME:-gl-e5800-dashboard}"
 DASH_HOME="${DASH_HOME:-/root/dashboard}"
 INITD_DIR="${INITD_DIR:-/etc/init.d}"
 OPKG_CONF="${OPKG_CONF:-/etc/opkg/customfeeds.conf}"
+APK_REPO_CONF="${APK_REPO_CONF:-/etc/apk/repositories.d/gl-e5800-dashboard.list}"
 
 # Download source. Overridable so a fork or a private mirror works without
 # editing the script.
@@ -48,6 +50,22 @@ FEED_NAME="${FEED_NAME:-gl-e5800-dashboard}"
 # power key by name (see README "Adapting to another model"), so installing
 # elsewhere is a warning, not a silent assumption.
 EXPECTED_MODEL="${EXPECTED_MODEL:-E5800}"
+
+# Two package managers are in the wild for this project: opkg on current
+# GL.iNet firmware (OpenWrt 24.10 and older) and apk on OpenWrt 25.12 and
+# newer. Detect, do not assume -- this script is the install path for both,
+# so the alternative is a second installer that drifts.
+if command -v apk >/dev/null 2>&1 && ! command -v opkg >/dev/null 2>&1; then
+    PKGMGR=apk
+elif command -v opkg >/dev/null 2>&1; then
+    PKGMGR=opkg
+else
+    PKGMGR=""
+fi
+
+# apk needs a pkgver-rN release component; a version that already has one is
+# used as-is. opkg's control file has no such concept, so only apk uses this.
+APK_RELEASE="${APK_RELEASE:-r0}"
 
 # All five zoneinfo packages are needed: the clock's city picker includes
 # cities from every region, and this firmware splits tzdata per region. These
@@ -88,7 +106,7 @@ Run it on the router itself; no laptop, clone or scp needed.
   --switch          switch the physical screen to the dashboard when done
   --uninstall       remove the package, services and runtime state
   --doctor          check this device for missing dependencies and wiring
-  --feed            add/refresh the opkg feed, then print the install command
+  --feed            add this project's package feed (opkg or apk), then print the install command
   --dry-run         show the plan, change nothing
   --force           allow installing on a model other than the GL-E5800
   -h, --help        this text
@@ -109,9 +127,10 @@ have() { command -v "$1" >/dev/null 2>&1; }
 
 check_tools() {
     missing=""
-    for t in wget opkg tar; do
+    for t in wget tar; do
         have "$t" || missing="$missing $t"
     done
+    [ -n "$PKGMGR" ] || missing="$missing opkg-or-apk"
     [ -n "$missing" ] || return 0
     # --ipk / --uninstall / --doctor work offline; only downloads need wget.
     if [ -z "$IPK" ] && [ "$DO_UNINSTALL" -eq 0 ] && [ "$DO_DOCTOR" -eq 0 ] \
@@ -206,6 +225,100 @@ api_version() {
     printf '%s' "$_v"
 }
 
+# ------------------------------------------------------------- package manager
+
+# One vocabulary for the four operations that differ between opkg and apk, so
+# the rest of the script never branches on the manager again.
+pkg_manager_name() {
+    case "$PKGMGR" in
+        apk)  printf 'apk (OpenWrt 25.12+)' ;;
+        opkg) printf 'opkg' ;;
+        *)    printf 'unknown' ;;
+    esac
+}
+
+pkg_update() {
+    case "$PKGMGR" in
+        apk)  apk update ;;
+        opkg) opkg update ;;
+    esac
+}
+
+pkg_installed() {
+    case "$PKGMGR" in
+        apk)  apk info -e "$1" >/dev/null 2>&1 ;;
+        opkg) opkg list-installed 2>/dev/null | grep -q "^$1 " ;;
+    esac
+}
+
+pkg_installed_version() {
+    case "$PKGMGR" in
+        apk)  apk list -v "$1" 2>/dev/null | head -1 | awk '{print $1}' | sed "s/^$1-//" ;;
+        opkg) opkg list-installed "$1" 2>/dev/null | awk '{print $3}' ;;
+    esac
+}
+
+# A locally downloaded file is untrusted by definition: it is not signed by
+# OpenWrt's build keys, so apk needs --allow-untrusted or it refuses outright.
+pkg_install_file() {
+    _file=$1
+    case "$PKGMGR" in
+        apk)
+            if apk add --allow-untrusted "$_file"; then
+                return 0
+            fi
+            # Re-running on an installed version, or a file another package
+            # also ships: overwrite rather than fail the run.
+            if apk add --allow-untrusted --force-overwrite "$_file"; then
+                say "(reinstalled over the existing copy)"
+                return 0
+            fi
+            return 1
+            ;;
+        opkg)
+            if opkg install "$_file"; then
+                return 0
+            fi
+            if opkg install --force-reinstall "$_file"; then
+                say "(reinstalled over the existing copy)"
+                return 0
+            fi
+            return 1
+            ;;
+    esac
+    return 1
+}
+
+pkg_remove() {
+    case "$PKGMGR" in
+        apk)  apk del "$1" ;;
+        opkg) opkg remove "$1" ;;
+    esac
+}
+
+pkg_install_deps() {
+    # shellcheck disable=SC2086
+    case "$PKGMGR" in
+        apk)  apk add $1 ;;
+        opkg) opkg install $1 ;;
+    esac
+}
+
+# Pillow is the one dependency that needs a nudge on both managers: on opkg a
+# file conflict with gl-sdk4-screen-large requires --nodeps, on apk the
+# equivalent escape hatch is --force-overwrite.
+pkg_install_pillow() {
+    case "$PKGMGR" in
+        apk)
+            apk add python3-pillow && return 0
+            apk add --force-overwrite python3-pillow
+            ;;
+        opkg)
+            opkg install --nodeps python3-pillow
+            ;;
+    esac
+}
+
 resolve_version() {
     if [ -n "$VERSION" ]; then
         say "Version:  $VERSION (pinned)"
@@ -222,27 +335,45 @@ resolve_version() {
     say "Version:  $VERSION (latest)"
 }
 
-# Two places a release can live: the feed branch (what opkg reads) and the
-# GitHub release itself. A fork that has never run the release workflow has no
-# feed branch, and a feed that has been rebuilt has no old assets -- trying both
-# means "install the latest" works either way.
-ipk_urls() {
-    printf '%s/%s_%s_all.ipk\n' "$FEED_BASE" "$PKG_NAME" "$VERSION"
-    printf 'https://github.com/%s/releases/download/v%s/%s_%s_all.ipk\n' \
-        "$REPO" "$VERSION" "$PKG_NAME" "$VERSION"
+# Two places a release can live (the feed branch opkg/apk read, and the GitHub
+# release itself), and two artefact names. A fork that has never run the
+# release workflow has no feed branch; a feed rebuilt from scratch may not
+# carry older assets. Trying both means "install the latest" works either way.
+pkg_urls() {
+    case "$PKGMGR" in
+        apk)
+            printf '%s/%s-%s-%s.apk\n' "$FEED_BASE" "$PKG_NAME" "$VERSION" "$APK_RELEASE"
+            printf 'https://github.com/%s/releases/download/v%s/%s-%s-%s.apk\n' \
+                "$REPO" "$VERSION" "$PKG_NAME" "$VERSION" "$APK_RELEASE"
+            ;;
+        *)
+            printf '%s/%s_%s_all.ipk\n' "$FEED_BASE" "$PKG_NAME" "$VERSION"
+            printf 'https://github.com/%s/releases/download/v%s/%s_%s_all.ipk\n' \
+                "$REPO" "$VERSION" "$PKG_NAME" "$VERSION"
+            ;;
+    esac
+}
+
+# Where the downloaded file is written. Extension matters: opkg and apk both
+# sniff by name before they sniff by content.
+pkg_local_name() {
+    case "$PKGMGR" in
+        apk) printf '%s-%s-%s.apk' "$PKG_NAME" "$VERSION" "$APK_RELEASE" ;;
+        *)   printf '%s_%s_all.ipk' "$PKG_NAME" "$VERSION" ;;
+    esac
 }
 
 # ------------------------------------------------------------------ downloads
 
-download_ipk() {
+download_pkg() {
     if [ -n "$IPK" ]; then
         [ -f "$IPK" ] || die "no such file: $IPK"
         say "Package:  $IPK"
         return 0
     fi
-    dest="$WORKDIR/${PKG_NAME}_${VERSION}_all.ipk"
+    dest="$WORKDIR/$(pkg_local_name)"
     if [ "$DRY_RUN" -eq 1 ]; then
-        for url in $(ipk_urls); do
+        for url in $(pkg_urls); do
             say "Package:  $url"
         done
         IPK="$dest"
@@ -251,7 +382,7 @@ download_ipk() {
     mkdir -p "$WORKDIR" || die "cannot create $WORKDIR"
 
     url=""
-    for candidate in $(ipk_urls); do
+    for candidate in $(pkg_urls); do
         say "Package:  $candidate"
         if wget -q -T 60 -O "$dest" "$candidate" 2>/dev/null && [ -s "$dest" ]; then
             url=$candidate
@@ -259,7 +390,7 @@ download_ipk() {
         fi
         warn "no package at $candidate"
     done
-    [ -n "$url" ] || die "could not download $PKG_NAME $VERSION from the feed ($FEED_BASE) or from the release (github.com/$REPO)"
+    [ -n "$url" ] || die "could not download $PKG_NAME $VERSION for $(pkg_manager_name)"
 
     # Verify if the source publishes a sidecar hash. A truncated download that
     # still unpacks is the classic way to get a half-installed package, so a
@@ -286,13 +417,16 @@ install_deps() {
         from_ipk=$(ipk_field "$IPK" Depends 2>/dev/null) || from_ipk=""
         [ -n "$from_ipk" ] && deps=$(printf '%s' "$from_ipk" | tr ',' ' ')
     fi
+    say "Manager:  $(pkg_manager_name)"
     say "Dependencies: $(printf '%s' "$deps" | tr -s ' ')"
     if [ "$DRY_RUN" -eq 1 ]; then
-        say "  would run: opkg update && opkg install $deps"
+        case "$PKGMGR" in
+            apk)  say "  would run: apk update && apk add $deps" ;;
+            *)    say "  would run: opkg update && opkg install $deps" ;;
+        esac
     else
-        opkg update >/dev/null 2>&1 || warn "opkg update failed; trying the install anyway"
-        # shellcheck disable=SC2086
-        opkg install $deps || die "opkg could not install dependencies: $deps"
+        pkg_update >/dev/null 2>&1 || warn "package index refresh failed; trying the install anyway"
+        pkg_install_deps "$deps" || die "could not install dependencies: $deps"
     fi
 }
 
@@ -303,6 +437,12 @@ install_deps() {
 # cannot do this -- opkg holds a non-reentrant lock for the whole transaction --
 # but a plain shell script running afterwards can, which is why this lives here
 # and not in the package.
+# Pillow is the one dependency neither manager resolves cleanly: opkg refuses
+# it over a libfreetype file conflict with gl-sdk4-screen-large (hence
+# --nodeps), and apk's analogue is --force-overwrite. A package's own postinst
+# cannot do this -- the package manager holds its lock for the whole
+# transaction -- but a plain shell script running afterwards can, which is why
+# this lives here and not in the package.
 ensure_pillow() {
     if python3 -c 'import PIL' >/dev/null 2>&1; then
         say "Pillow:   present"
@@ -310,19 +450,20 @@ ensure_pillow() {
     fi
     say "Pillow:   missing (needed to draw every screen)"
     if [ "$DRY_RUN" -eq 1 ]; then
-        say "  would run: opkg install --nodeps python3-pillow"
+        case "$PKGMGR" in
+            apk)  say "  would run: apk add --force-overwrite python3-pillow" ;;
+            *)    say "  would run: opkg install --nodeps python3-pillow" ;;
+        esac
         return 0
     fi
-    # shellcheck disable=SC2086
-    if opkg install --nodeps python3-pillow; then
+    if pkg_install_pillow; then
         say "Pillow:   installed"
         return 0
     fi
     warn "could not install python3-pillow automatically.
 The dashboard will stay on the stock screen and show a notice instead of
 starting. Fix it by hand once, then re-run this script:
-
-  opkg install --nodeps python3-pillow"
+  $(case "$PKGMGR" in apk) printf 'apk add --force-overwrite python3-pillow' ;; *) printf 'opkg install --nodeps python3-pillow' ;; esac)"
     return 1
 }
 
@@ -333,7 +474,7 @@ do_install() {
     check_model
     check_space
     resolve_version
-    download_ipk
+    download_pkg
     [ "$DRY_RUN" -eq 1 ] || mkdir -p "$WORKDIR"
 
     step "Installing dependencies"
@@ -348,23 +489,20 @@ do_install() {
 
     step "Installing $PKG_NAME $VERSION"
     if [ "$DRY_RUN" -eq 1 ]; then
-        say "  would run: opkg install $IPK"
+        case "$PKGMGR" in
+            apk)  say "  would run: apk add --allow-untrusted $IPK" ;;
+            *)    say "  would run: opkg install $IPK" ;;
+        esac
     else
-        # Re-running the installer on an installed version is a repair, not an
-        # error: opkg refuses the "already installed" case, so retry as an
-        # explicit reinstall before giving up.
-        if opkg install "$IPK"; then
-            :
-        elif opkg install --force-reinstall "$IPK"; then
-            say "(reinstalled over the existing copy)"
-        else
-            die "opkg install failed: $IPK"
-        fi
+        # Re-running on an installed version is a repair, not an error: both
+        # managers refuse the "already installed" case, and pkg_install_file
+        # retries with the appropriate force flag before giving up.
+        pkg_install_file "$IPK" || die "package install failed: $IPK"
     fi
 
     if [ "$DRY_RUN" -eq 0 ]; then
         [ -x "$DASH_HOME/toggle.sh" ] || die "install reported success but $DASH_HOME/toggle.sh is missing"
-        say "Installed: $DASH_HOME (version $(opkg list-installed "$PKG_NAME" 2>/dev/null | awk '{print $3}'))"
+        say "Installed: $DASH_HOME (version $(pkg_installed_version "$PKG_NAME"))"
     fi
 
     if [ "$DO_SWITCH" -eq 1 ]; then
@@ -407,14 +545,14 @@ EOF
 do_uninstall() {
     step "Removing $PKG_NAME"
     remove_manual=0
-    if opkg list-installed 2>/dev/null | grep -q "^$PKG_NAME "; then
+    if pkg_installed "$PKG_NAME"; then
         if [ "$DRY_RUN" -eq 1 ]; then
-            say "  would run: opkg remove $PKG_NAME"
+            say "  would run: $(pkg_manager_name) remove $PKG_NAME"
         else
-            opkg remove "$PKG_NAME" || die "opkg remove failed"
+            pkg_remove "$PKG_NAME" || die "package removal failed"
         fi
     elif [ -d "$DASH_HOME" ]; then
-        say "Not installed via opkg; cleaning up a manual install"
+        say "Not installed via $(pkg_manager_name); cleaning up a manual install"
         remove_manual=1
     else
         say "Nothing to remove."
@@ -451,23 +589,56 @@ do_doctor() {
 }
 
 do_feed() {
-    step "opkg feed"
-    line="src/gz $FEED_NAME $FEED_BASE"
-    say "Feed:  $line"
-    if [ "$DRY_RUN" -eq 1 ]; then
-        say "  would append it to $OPKG_CONF if missing, then opkg update"
-        return 0
-    fi
-    mkdir -p "$(dirname "$OPKG_CONF")" 2>/dev/null || true
-    touch "$OPKG_CONF" || die "cannot write $OPKG_CONF"
-    if grep -qsF "$FEED_BASE" "$OPKG_CONF"; then
-        say "Already configured in $OPKG_CONF"
-    else
-        printf '%s\n' "$line" >> "$OPKG_CONF"
-        say "Added to $OPKG_CONF"
-    fi
-    opkg update || die "opkg update failed"
-    cat <<EOF
+    step "package feed"
+    case "$PKGMGR" in
+        apk)
+            # apk reads one repository per file in repositories.d. Our index is
+            # unsigned, so every operation against it needs --allow-untrusted;
+            # that is a property of self-built packages, not of this feed.
+            line="$FEED_BASE/packages.adb"
+            repo_file="$APK_REPO_CONF"
+            say "Feed:  $line"
+            if [ "$DRY_RUN" -eq 1 ]; then
+                say "  would write $line to $repo_file if missing, then apk update --allow-untrusted"
+                return 0
+            fi
+            mkdir -p "$(dirname "$repo_file")" 2>/dev/null || true
+            if grep -qsF "$FEED_BASE" "$repo_file" 2>/dev/null; then
+                say "Already configured in $repo_file"
+            else
+                printf '%s\n' "$line" >> "$repo_file" || die "cannot write $repo_file"
+                say "Added to $repo_file"
+            fi
+            apk update --allow-untrusted || die "apk update failed"
+            cat <<EOF
+
+From now on, install and upgrade with plain apk:
+  apk add --allow-untrusted $PKG_NAME
+  apk add --allow-untrusted --upgrade $PKG_NAME
+
+Pillow still needs one forced install (file conflict on firmware that ships
+its own libfreetype). Let install-router.sh do it, or:
+  apk add --force-overwrite python3-pillow
+EOF
+            ;;
+        *)
+            line="src/gz $FEED_NAME $FEED_BASE"
+            repo_file="$OPKG_CONF"
+            say "Feed:  $line"
+            if [ "$DRY_RUN" -eq 1 ]; then
+                say "  would append it to $repo_file if missing, then opkg update"
+                return 0
+            fi
+            mkdir -p "$(dirname "$repo_file")" 2>/dev/null || true
+            touch "$repo_file" || die "cannot write $repo_file"
+            if grep -qsF "$FEED_BASE" "$repo_file"; then
+                say "Already configured in $repo_file"
+            else
+                printf '%s\n' "$line" >> "$repo_file"
+                say "Added to $repo_file"
+            fi
+            opkg update || die "opkg update failed"
+            cat <<EOF
 
 From now on, install and upgrade with plain opkg:
   opkg install $PKG_NAME
@@ -477,6 +648,8 @@ The one thing opkg still cannot do for you is Pillow (file conflict with
 gl-sdk4-screen-large). Run this once first, or let install-router.sh do it:
   opkg install --nodeps python3-pillow
 EOF
+            ;;
+    esac
 }
 
 # ------------------------------------------------------------------------ main

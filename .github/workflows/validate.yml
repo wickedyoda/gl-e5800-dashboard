@@ -1,0 +1,68 @@
+name: validate
+
+# Runs on every push to main and every pull request, and is called by the
+# release workflow, so a release can never publish something a PR would have
+# failed. The packaging job is not busywork: it builds both artefacts and
+# installs the .apk into a real OpenWrt 25.12 userland, which is the only way
+# to know the package is usable rather than merely well formed.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: Lint and security
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/checks
+
+  package:
+    name: Build and install both packages
+    runs-on: ubuntu-latest
+    needs: checks
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          persist-credentials: false
+
+      - name: Version agreement
+        run: |
+          set -euo pipefail
+          control=$(awk -F': ' '/^Version:/ {print $2}' packages/control/control)
+          code=$(sed -n 's/^VERSION = "\(.*\)"$/\1/p' src/dashboard.py | head -1)
+          echo "control=$control code=$code"
+          test "$control" = "$code"
+
+      - name: Build the .ipk and the opkg index
+        run: |
+          set -euo pipefail
+          ./packages/build.sh dist
+          python3 packages/make-index.py dist
+          python3 tests/check-index.py dist
+
+      - name: Build the .apk for OpenWrt 25.12+
+        run: |
+          set -euo pipefail
+          ./packages/build-apk.sh dist
+          ls -l dist/*.apk
+          docker run --rm -v "$PWD/dist:/d" alpine:3.23 sh -c 'apk verify --allow-untrusted /d/*.apk'
+
+      - name: Install the .apk on a real OpenWrt 25.12 userland
+        run: |
+          set -euo pipefail
+          tests/check-apk.sh dist/*.apk
+
+      - name: Installer sandbox tests (opkg and apk)
+        run: |
+          set -euo pipefail
+          tests/sandbox-install.sh
+          tests/sandbox-install-apk.sh

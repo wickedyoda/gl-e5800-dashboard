@@ -125,20 +125,39 @@ feed produces no diff.
 
 ## How releases are made
 
-`.github/workflows/release.yml`, triggered by pushing a tag:
+`.github/workflows/release.yml`, triggered by hand (Actions -> release -> Run
+workflow):
 
-```sh
-git tag v3.3.0 && git push origin v3.3.0
-```
+- leave `version` empty and the build counter steps on: 3.4.01 -> 3.4.02
+- set `version` to cut a different line explicitly: a new minor line (3.5.01),
+  a re-cut, an emergency fix
 
-It verifies the tag against `control/control` and `src/dashboard.py`, builds
-the package, attaches it (and its sha256) to the GitHub release, and pushes a
-refreshed index to the `feed` branch. No package is ever built on a developer
-machine for a release, so a release cannot drift from the tree it claims to be.
+The workflow first runs the same lint and security checks a pull request gets
+(`.github/actions/checks`), then steps the version with
+`packages/bump-version.sh`, then builds **both** packages -- the `.ipk` for
+opkg and the `.apk` for OpenWrt 25.12+. Before anything is published it
+installs the `.apk` into a real OpenWrt 25.12 userland (`tests/check-apk.sh`)
+and runs both installer sandbox tests. Only then does it commit the version
+step, tag it, publish the GitHub release with both artefacts and their sha256
+sidecars, and refresh the `feed` branch: `Packages` for opkg and `packages.adb`
+for apk.
 
-`.github/workflows/ci.yml` runs on every push and pull request: shellcheck,
-`py_compile`, the `--version`-before-imports check, a full package build, the
-feed index check, and two sandboxed installer tests (`tests/sandbox-install.sh`,
-`tests/sandbox-install-pc.sh`) that run the real installer against a local feed
-and a stub `opkg` -- so the download/verify/install/uninstall path is exercised
-without hardware.
+Nothing is built on a developer machine for a release, so a release cannot
+drift from the tree it claims to be -- and a release that fails a check does
+not exist at all.
+
+`.github/workflows/validate.yml` runs on every push and pull request:
+shellcheck, actionlint, `py_compile`, bandit, gitleaks, zizmor, a full build of
+both packages, the apk install on OpenWrt 25.12, and the installer sandbox
+tests.
+
+## Why the .apk needs its own builder
+
+An `.apk` in the APKv3 format is not a tarball, so `tar` cannot assemble one;
+`apk mkpkg` is the only tool that writes it correctly, and OpenWrt's own apk
+build ships without it. `packages/build-apk.sh` therefore runs `apk mkpkg`
+inside the stock Alpine image (apk-tools 3.0.x, the same generation as 25.12)
+and nothing else. Two details learned from real 25.12 packages rather than
+guessed: arch-independent packages declare `arch:noarch` (not opkg's `all`),
+and repeated `-I depends:` keeps only the last value, so dependencies have to
+be one space-separated list.

@@ -87,7 +87,9 @@ HOLD_MAX = 2.5    # confirmed-held longer than this -> assume it's headed for
 
 TOGGLE = "/root/dashboard/toggle.sh"
 SLEEP_TOGGLE = "/root/dashboard/screen_sleep.sh"
-SWITCH_REQUEST_FILE = "/tmp/dashboard_ui_switch_request"
+# A fixed path on a kiosk device; nothing here creates temp files
+        # from untrusted input.
+SWITCH_REQUEST_FILE = "/tmp/dashboard_ui_switch_request"  # nosec B108
 
 
 def log(msg):

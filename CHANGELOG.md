@@ -1,5 +1,18 @@
 # Changelog
 
+## 3.4.01 — apk packages and releases cut by CI
+
+- Releases are cut by running the `release` workflow in Actions. The version
+  steps automatically (3.4.01 -> 3.4.02) unless one is given, so cutting a
+  release is one click and cannot skip a number.
+- Both artefacts are built and published: `.ipk` for opkg (OpenWrt 24.10 and
+  older) and `.apk` for OpenWrt 25.12 and newer.
+- `install-router.sh` detects opkg or apk and installs with whichever the
+  firmware has; `--feed` writes the matching repository line.
+- CI now also runs actionlint, bandit, gitleaks and zizmor, and installs the
+  `.apk` into a real OpenWrt 25.12 userland; a release cannot publish unless
+  all of it passes.
+
 ## 3.3.0 — installing and upgrading
 
 No panel changes. This release is about getting the dashboard onto a router

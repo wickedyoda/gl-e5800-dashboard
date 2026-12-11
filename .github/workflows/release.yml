@@ -1,105 +1,158 @@
 name: release
 
-# Cut a release by pushing a tag that matches packages/control/control:
+# Releases are cut by asking for one, not by pushing a tag from a laptop: the
+# checks that gate a pull request run first, the workflow steps the version
+# itself, builds both artefacts, installs the .apk on a real OpenWrt 25.12
+# userland, and only then publishes. A hand-pushed tag carries no evidence that
+# any of that happened.
 #
-#   git tag v3.3.0 && git push origin v3.3.0
-#
-# The workflow builds the .ipk from the tagged tree, attaches it (plus its
-# sha256) to the GitHub release, and refreshes the `feed` branch that
-# install-router.sh and `opkg` read. Nothing is built on a developer machine,
-# so a release cannot differ from the source it claims to be.
+# Versioning is X.Y.ZZ, with ZZ a two-digit build counter: 3.4.01 -> 3.4.02.
+# Leave `version` empty to step the counter; set it to cut a different line
+# explicitly (a new minor line, a re-cut, an emergency fix).
 
 on:
-  push:
-    tags: ['v*']
   workflow_dispatch:
     inputs:
-      tag:
-        description: 'Tag to publish (e.g. v3.3.0). Must match packages/control/control.'
-        required: true
-        type: string
+      version:
+        description: 'Explicit version (X.Y.ZZ). Leave empty to step the build counter up.'
+        required: false
+        default: ''
 
+# Read-only by default; only the job that publishes gets write access.
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
-  group: release-${{ github.event.inputs.tag || github.ref_name }}
+  group: release
   cancel-in-progress: false
 
 jobs:
-  release:
+  checks:
+    name: Lint and security
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/checks
 
-      - name: Resolve and verify the version
-        id: v
+  publish:
+    name: Build, verify, publish
+    runs-on: ubuntu-latest
+    needs: checks
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      REPO: ${{ github.repository }}
+      INPUT_VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Step the version
         run: |
-          tag="${{ github.event.inputs.tag || github.ref_name }}"
-          version="${tag#v}"
-          control=$(awk -F': ' '/^Version:/ {print $2}' packages/control/control)
-          code=$(sed -n 's/^VERSION = "\(.*\)"$/\1/p' src/dashboard.py | head -1)
-          if [ "$version" != "$control" ] || [ "$version" != "$code" ]; then
-            echo "refusing to publish a package that disagrees with itself" >&2
-            echo "  tag              : $version" >&2
-            echo "  control/control  : $control" >&2
-            echo "  src/dashboard.py : $code" >&2
+          set -euo pipefail
+          if [ -n "$INPUT_VERSION" ]; then
+            ./packages/bump-version.sh --set "$INPUT_VERSION"
+          else
+            ./packages/bump-version.sh
+          fi
+          version=$(awk -F': ' '/^Version:/ {print $2}' packages/control/control)
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "TAG=v$version" >> "$GITHUB_ENV"
+          git diff --stat
+
+      - name: Refuse to re-release an existing tag
+        run: |
+          set -euo pipefail
+          if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+            echo "tag $TAG already exists" >&2
             exit 1
           fi
-          {
-            echo "tag=$tag"
-            echo "version=$version"
-            echo "name=gl-e5800-dashboard_${version}_all.ipk"
-          } >> "$GITHUB_OUTPUT"
 
-      - name: Build and verify
+      - name: Build the .ipk and the .apk
         run: |
+          set -euo pipefail
           ./packages/build.sh dist
           python3 packages/make-index.py dist
           python3 tests/check-index.py dist
+          ./packages/build-apk.sh dist
+          cp "dist/gl-e5800-dashboard-${VERSION}-r0.apk" dist/latest.apk
+          ( cd dist && sha256sum latest.apk > latest.apk.sha256 )
           ls -l dist
 
-      - name: Publish the GitHub release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          tag="${{ steps.v.outputs.tag }}"
-          if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" dist/*.ipk dist/*.ipk.sha256 --clobber
-          else
-            gh release create "$tag" \
-              dist/*.ipk dist/*.ipk.sha256 \
-              --title "$tag" \
-              --generate-notes
-          fi
-
-      # The feed is a separate orphan branch so it never bloats main and opkg
-      # can point at a stable URL:
-      #   https://raw.githubusercontent.com/<owner>/<repo>/feed
-      - name: Publish the opkg feed
-        env:
-          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Verify both artefacts the way a user would
         run: |
           set -euo pipefail
-          remote="https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
-          git config --global user.name  "github-actions[bot]"
-          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          tests/check-apk.sh "dist/gl-e5800-dashboard-${VERSION}-r0.apk"
+          tests/sandbox-install.sh
+          tests/sandbox-install-apk.sh
 
+      - name: Commit the version step and tag it
+        run: |
+          set -euo pipefail
+          git config user.name "wickedyoda"
+          git config user.email "323638897081057291+wickedyoda@users.noreply.github.com"
+          git add packages/control/control src/dashboard.py
+          # An explicit --set to the version already in the tree is a legitimate
+          # re-cut: the tag still needs to exist, but there is nothing to commit.
+          if git diff --cached --quiet; then
+            echo "tree already at $VERSION; tagging without a version commit"
+          else
+            git commit -m "release: $VERSION"
+          fi
+          git tag -a "$TAG" -m "$TAG"
+          git push "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git" "HEAD:main"
+          git push "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git" "$TAG"
+
+      - name: Publish the GitHub release
+        run: |
+          set -euo pipefail
+          gh release create "$TAG" \
+            --title "$TAG" \
+            --generate-notes \
+            --latest \
+            "dist/gl-e5800-dashboard_${VERSION}_all.ipk" \
+            "dist/gl-e5800-dashboard_${VERSION}_all.ipk.sha256" \
+            "dist/gl-e5800-dashboard-${VERSION}-r0.apk" \
+            "dist/gl-e5800-dashboard-${VERSION}-r0.apk.sha256" \
+            "dist/latest.ipk" \
+            "dist/latest.ipk.sha256" \
+            "dist/latest.apk" \
+            "dist/latest.apk.sha256"
+
+      # The feed is a separate orphan branch so it never bloats main and both
+      # managers can point at a stable URL:
+      #   https://raw.githubusercontent.com/<owner>/<repo>/feed
+      # Every published version is kept: opkg and apk both need the older
+      # entries present to recognise a newer one as an upgrade.
+      - name: Publish the feeds (opkg Packages and apk packages.adb)
+        run: |
+          set -euo pipefail
+          remote="https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git"
           if git ls-remote --exit-code --heads "$remote" feed >/dev/null 2>&1; then
             git clone --depth 1 --branch feed "$remote" feed-repo
           else
             git clone --depth 1 "$remote" feed-repo
             (
-              cd feed-repo
+              cd feed-repo || exit 1
               git checkout --orphan feed
               git rm -rf . >/dev/null 2>&1 || true
             )
           fi
 
-          # Keep every published version in the feed: opkg needs the old entries
-          # to know a newer one is an upgrade rather than a first install.
           cp dist/*.ipk dist/*.ipk.sha256 feed-repo/
+          cp "dist/gl-e5800-dashboard-${VERSION}-r0.apk" \
+             "dist/gl-e5800-dashboard-${VERSION}-r0.apk.sha256" feed-repo/
+          cp dist/latest.apk dist/latest.apk.sha256 feed-repo/
+          # Rebuild both indexes over everything in the feed, not just today's
+          # upload, so Packages and packages.adb stay complete.
           python3 "$GITHUB_WORKSPACE/packages/make-index.py" feed-repo
+          docker run --rm -v "$PWD/feed-repo:/feed" alpine:3.23 sh -c \
+            'apk mkndx -o /feed/packages.adb /feed/gl-e5800-dashboard-*.apk'
 
           cd feed-repo
           git add -A
@@ -107,21 +160,18 @@ jobs:
             echo "feed already up to date"
             exit 0
           fi
-          git commit -m "feed: ${{ steps.v.outputs.version }}"
+          git -c user.name=wickedyoda \
+              -c user.email=323638897081057291+wickedyoda@users.noreply.github.com \
+              commit -m "feed: $VERSION"
           git push "$remote" HEAD:feed
 
       - name: Summary
         run: |
-          cat <<EOF >> "$GITHUB_STEP_SUMMARY"
-          ## gl-e5800-dashboard ${{ steps.v.outputs.version }}
-
-          - package: \`${{ steps.v.outputs.name }}\`
-          - release: ${{ github.server_url }}/${{ github.repository }}/releases/tag/${{ steps.v.outputs.tag }}
-          - feed:    https://raw.githubusercontent.com/${{ github.repository }}/feed/Packages
-
-          Install on the router:
-
-          \`\`\`sh
-          wget -qO- https://raw.githubusercontent.com/${{ github.repository }}/main/install-router.sh | sh
-          \`\`\`
-          EOF
+          {
+            echo "## Released $TAG"
+            echo
+            echo "- opkg (OpenWrt 24.10 and older): \`gl-e5800-dashboard_${VERSION}_all.ipk\`"
+            echo "- apk (OpenWrt 25.12+): \`gl-e5800-dashboard-${VERSION}-r0.apk\`"
+            echo "- feed refreshed: Packages (opkg) and packages.adb (apk)"
+            echo "- release: https://github.com/$REPO/releases/tag/$TAG"
+          } >> "$GITHUB_STEP_SUMMARY"

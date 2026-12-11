@@ -1,0 +1,62 @@
+name: checks
+description: Lint, Python syntax, and security scans shared by CI and the release gate.
+
+# Deliberately a composite action rather than a reusable workflow: the release
+# gate must run exactly the checks that run on a pull request. Two copies of a
+# shellcheck invocation drift, and a gate that is weaker than CI is worse than
+# no gate at all.
+#
+# Everything here must be green before a release publishes.
+
+runs:
+  using: composite
+  steps:
+    - name: Shell lint
+      shell: bash
+      run: |
+        set -euo pipefail
+        # Every shell script in the repo, discovered rather than listed, so a
+        # new script cannot slip through unlinted.
+        mapfile -t scripts < <(git ls-files '*.sh')
+        printf 'linting %d shell files\n' "${#scripts[@]}"
+        shellcheck -s sh "${scripts[@]}"
+
+    - name: Workflow lint (actionlint)
+      shell: bash
+      run: |
+        set -euo pipefail
+        docker run --rm -v "$PWD:/repo" --workdir /repo rhysd/actionlint:1.7.7
+
+    - name: Python syntax
+      shell: bash
+      run: |
+        set -euo pipefail
+        mapfile -t pyfiles < <(git ls-files '*.py')
+        python3 -m py_compile "${pyfiles[@]}"
+        printf 'compiled %d python files\n' "${#pyfiles[@]}"
+
+    - name: Python security scan (bandit)
+      shell: bash
+      run: |
+        set -euo pipefail
+        # -ll: report medium and above. The dashboard reads /dev/fb0 and shells
+        # out to init scripts by design; those are the point of the project,
+        # not findings, so the low-severity noise is filtered rather than
+        # suppressed line by line.
+        pipx run bandit -q -ll -r src packages --exclude tests
+
+    - name: Secret scan (gitleaks)
+      shell: bash
+      run: |
+        set -euo pipefail
+        docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.30.1 \
+          detect --source /repo --redact --no-banner --verbose
+
+    - name: Workflow security scan (zizmor)
+      shell: bash
+      run: |
+        set -euo pipefail
+        # Catches the workflow-specific classes of bug that actionlint does not:
+        # unpinned actions, template injection into run:, excessive permissions,
+        # credentials persisted into the checkout.
+        pipx run zizmor --format plain --min-severity medium .github/workflows

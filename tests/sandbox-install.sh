@@ -15,6 +15,9 @@ HERE=$(cd "$(dirname "$0")/.." && pwd)
 TMP=$(mktemp -d)
 PORT=${PORT:-8731}
 FEED="http://127.0.0.1:$PORT"
+# Read the version under test rather than hardcoding it: this test must not
+# need editing every time the build number steps up.
+VERSION=$(awk -F': ' '/^Version:/ {print $2}' "$HERE/packages/control/control")
 
 pass=0
 fail=0
@@ -166,8 +169,8 @@ echo "1. dry run changes nothing"
 run_installer --dry-run > "$OUT" 2>&1 || true
 check "stub opkg was not called" test ! -s "$OPKG_LOG"
 check "dry run prints the install it would do" grep -q "would run: opkg install" "$OUT"
-check "dry run names the feed package URL" grep -q "$FEED/gl-e5800-dashboard_3.3.0_all.ipk" "$OUT"
-check "and the release URL as the fallback" grep -q "github.com/test/test/releases/download/v3.3.0/" "$OUT"
+check "dry run names the feed package URL" grep -q "$FEED/gl-e5800-dashboard_${VERSION}_all.ipk" "$OUT"
+check "and the release URL as the fallback" grep -q "github.com/test/test/releases/download/v${VERSION}/" "$OUT"
 check "no files written" test ! -f "$FAKE/root/dashboard/dashboard.py"
 
 echo
@@ -178,7 +181,7 @@ else
     bad "installer exited non-zero"
     sed 's/^/    /' "$OUT"
 fi
-check "latest version resolved from the feed" grep -q "Version:  3.3.0" "$OUT"
+check "latest version resolved from the feed" grep -q "Version:  $VERSION" "$OUT"
 check "opkg update ran" grep -q "opkg update" "$OPKG_LOG"
 check "dependencies installed" grep -q "opkg install python3" "$OPKG_LOG"
 check "package installed from the downloaded .ipk" grep -q "opkg install .*\.ipk" "$OPKG_LOG"
@@ -193,13 +196,13 @@ check "next steps printed" grep -q "The stock GL.iNet screen is still in place" 
 
 echo
 echo "3. version pinning"
-run_installer --version 3.3.0 --dry-run > "$OUT" 2>&1 || true
-check "--version is honoured" grep -q "3.3.0 (pinned)" "$OUT"
+run_installer --version "$VERSION" --dry-run > "$OUT" 2>&1 || true
+check "--version is honoured" grep -q "$VERSION (pinned)" "$OUT"
 
 echo
 echo "4. checksum mismatch is fatal"
 cp -R "$TMP/feed" "$TMP/badfeed"
-printf 'junk' >> "$TMP/badfeed/gl-e5800-dashboard_3.3.0_all.ipk"
+printf 'junk' >> "$TMP/badfeed/gl-e5800-dashboard_${VERSION}_all.ipk"
 (cd "$TMP/badfeed" && python3 -m http.server "$((PORT + 1))" --bind 127.0.0.1 >/dev/null 2>&1) &
 bad_pid=$!
 sleep 1

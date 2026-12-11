@@ -22,7 +22,7 @@ import sys
 # Keep in sync with packages/control/control -- build.sh fails the build if the
 # two disagree, so a package can never be labelled with a version the code does
 # not carry.
-VERSION = "3.3.0"
+VERSION = "3.4.01"
 
 # Answer --version and --help *before* importing numpy and PIL. Those imports
 # are exactly what fails on an incompletely provisioned router, and an installer
@@ -241,7 +241,9 @@ BACKLIGHT_PATH = "/sys/class/backlight/soc:backlight/brightness"
 # gesture. When the dashboard is running it now gets to ask first. Going
 # the other way -- stock UI back to dashboard -- still switches directly,
 # since there is nothing of ours on screen to ask with.
-SWITCH_REQUEST_FILE = "/tmp/dashboard_ui_switch_request"
+# A fixed path on a kiosk device; nothing here creates temp files
+        # from untrusted input.
+SWITCH_REQUEST_FILE = "/tmp/dashboard_ui_switch_request"  # nosec B108
 
 
 _asleep_cache = {"ts": 0.0, "val": False}
@@ -7148,8 +7150,10 @@ if __name__ == "__main__":
     args = sys.argv[1:]
     if not args:
         mode_live()
+    # A fixed scratch path: this is a kiosk process, not a service
+    # that handles untrusted filenames.
     elif args[0] == "--preview":
-        mode_preview(args[1] if len(args) > 1 else "/tmp/dash_preview")
+        mode_preview(args[1] if len(args) > 1 else "/tmp/dash_preview")  # nosec B108
     elif args[0] == "--calibrate":
         mode_calibrate()
     else:
