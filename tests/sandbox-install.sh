@@ -166,6 +166,8 @@ echo "1. dry run changes nothing"
 run_installer --dry-run > "$OUT" 2>&1 || true
 check "stub opkg was not called" test ! -s "$OPKG_LOG"
 check "dry run prints the install it would do" grep -q "would run: opkg install" "$OUT"
+check "dry run names the feed package URL" grep -q "$FEED/gl-e5800-dashboard_3.3.0_all.ipk" "$OUT"
+check "and the release URL as the fallback" grep -q "github.com/test/test/releases/download/v3.3.0/" "$OUT"
 check "no files written" test ! -f "$FAKE/root/dashboard/dashboard.py"
 
 echo

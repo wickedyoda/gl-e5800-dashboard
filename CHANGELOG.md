@@ -26,6 +26,10 @@ GitHub Actions now builds every release, attaches the `.ipk` and its checksum,
 and publishes a `Packages` index to a `feed` branch. A router needs two lines
 to install and upgrade by name for good (see the main README).
 
+The installer reads the feed when it exists and falls back to the release asset
+when it does not, so a fresh fork works before anyone has published a feed
+branch.
+
 **Pillow can no longer take the screen down**
 
 - `toggle.sh on` refuses to disable the stock UI when Pillow (or numpy) is

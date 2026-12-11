@@ -222,8 +222,14 @@ resolve_version() {
     say "Version:  $VERSION (latest)"
 }
 
-ipk_url() {
-    printf '%s/%s_%s_all.ipk' "$FEED_BASE" "$PKG_NAME" "$VERSION"
+# Two places a release can live: the feed branch (what opkg reads) and the
+# GitHub release itself. A fork that has never run the release workflow has no
+# feed branch, and a feed that has been rebuilt has no old assets -- trying both
+# means "install the latest" works either way.
+ipk_urls() {
+    printf '%s/%s_%s_all.ipk\n' "$FEED_BASE" "$PKG_NAME" "$VERSION"
+    printf 'https://github.com/%s/releases/download/v%s/%s_%s_all.ipk\n' \
+        "$REPO" "$VERSION" "$PKG_NAME" "$VERSION"
 }
 
 # ------------------------------------------------------------------ downloads
@@ -235,17 +241,27 @@ download_ipk() {
         return 0
     fi
     dest="$WORKDIR/${PKG_NAME}_${VERSION}_all.ipk"
-    url=$(ipk_url)
-    say "Package:  $url"
     if [ "$DRY_RUN" -eq 1 ]; then
+        for url in $(ipk_urls); do
+            say "Package:  $url"
+        done
         IPK="$dest"
         return 0
     fi
     mkdir -p "$WORKDIR" || die "cannot create $WORKDIR"
-    wget -q -T 60 -O "$dest" "$url" || die "download failed: $url"
-    [ -s "$dest" ] || die "downloaded file is empty: $url"
 
-    # Verify if the feed publishes a sidecar hash. A truncated download that
+    url=""
+    for candidate in $(ipk_urls); do
+        say "Package:  $candidate"
+        if wget -q -T 60 -O "$dest" "$candidate" 2>/dev/null && [ -s "$dest" ]; then
+            url=$candidate
+            break
+        fi
+        warn "no package at $candidate"
+    done
+    [ -n "$url" ] || die "could not download $PKG_NAME $VERSION from the feed ($FEED_BASE) or from the release (github.com/$REPO)"
+
+    # Verify if the source publishes a sidecar hash. A truncated download that
     # still unpacks is the classic way to get a half-installed package, so a
     # mismatch is fatal rather than a warning.
     sum_url="$url.sha256"
