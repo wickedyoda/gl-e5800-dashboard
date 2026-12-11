@@ -1,4 +1,22 @@
 Package: gl-e5800-dashboard
+Filename: gl-e5800-dashboard_3.4.01_all.ipk
+Size: 108433
+SHA256sum: 916f938587f7bc1eaa0b3cab6d613e7c0b64daa4818a0c79679312291c26c232
+Version: 3.4.01
+Architecture: all
+Maintainer: robavionix
+Section: utils
+Priority: optional
+Depends: python3, python3-numpy, libtiff6, zoneinfo-europe, zoneinfo-asia, zoneinfo-america, zoneinfo-australia-nz, zoneinfo-pacific
+Source: https://github.com/robavionix/gl-e5800-dashboard
+Description: Custom touch dashboard for the GL-E5800's built-in screen.
+ Replaces the stock gl_screen UI with a fully interactive touch dashboard
+ (clock, active SIM with bands/CA + WireGuard, SMS inbox, weather,
+ bandwidth/device monitor + speed test, currency, OpenClash, games).
+ Keeps the stock UI installed and switchable back at any time via
+ /root/dashboard/toggle.sh.
+
+Package: gl-e5800-dashboard
 Filename: gl-e5800-dashboard_3.3.0_all.ipk
 Size: 108033
 SHA256sum: d24fc192cafc507780b45ad6a096da2ed23eb204b5476b38f95cc31d8a0ab728
