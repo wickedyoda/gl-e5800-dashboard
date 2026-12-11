@@ -122,6 +122,18 @@ exit 0
 STUB
 chmod +x "$TMP/bin/opkg"
 
+# The installer refuses to run as non-root, correctly. CI runners are not root,
+# so present a stub `id` that reports uid 0: the check under test is the one
+# after it, and nothing here actually needs privileges.
+cat > "$TMP/bin/id" <<'STUB'
+#!/bin/sh
+case "$1" in
+    -u) echo 0 ;;
+    *)  echo "uid=0(root) gid=0(root)" ;;
+esac
+STUB
+chmod +x "$TMP/bin/id"
+
 # Deterministic "Pillow is missing": the installer probes with
 # `python3 -c 'import PIL'`, and a CI runner may or may not have Pillow. This
 # stub fails only that probe, so the --nodeps path is exercised every run;

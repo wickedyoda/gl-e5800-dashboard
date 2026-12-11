@@ -108,6 +108,18 @@ exit 0
 STUB
 chmod +x "$TMP/bin/opkg"
 
+# The installer refuses to run as non-root, correctly. CI runners are not root,
+# so present a stub `id` that reports uid 0: the check under test is the one
+# after it, and nothing here actually needs privileges.
+cat > "$TMP/bin/id" <<'STUB'
+#!/bin/sh
+case "$1" in
+    -u) echo 0 ;;
+    *)  echo "uid=0(root) gid=0(root)" ;;
+esac
+STUB
+chmod +x "$TMP/bin/id"
+
 # The installer probes Pillow with python3; make that consistently missing.
 REAL_PYTHON=$(command -v python3)
 printf '#!/bin/sh\ncase "\\$*" in *PIL*) exit 1;; esac\nexec %s "\\$@"\n' "$REAL_PYTHON" > "$TMP/bin/python3"
