@@ -30,7 +30,7 @@ SSH_LOG="$TMP/ssh.log"
 SCP_LOG="$TMP/scp.log"
 : > "$OPKG_LOG"; : > "$SSH_LOG"; : > "$SCP_LOG"
 
-# shellcheck disable=SC2317  # invoked via trap
+# shellcheck disable=SC2317,SC2329  # only ever called via trap
 cleanup() { rm -rf "$TMP"; }
 trap cleanup EXIT INT TERM
 

@@ -72,7 +72,7 @@ step() { printf '\n==> %s\n' "$*"; }
 warn() { printf 'WARNING: %s\n' "$*" >&2; }
 die()  { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 
-# shellcheck disable=SC2317  # invoked via trap
+# shellcheck disable=SC2317,SC2329  # only ever called via trap
 cleanup() { [ -n "${WORKDIR:-}" ] && rm -rf "$WORKDIR" 2>/dev/null; }
 trap cleanup EXIT INT TERM
 

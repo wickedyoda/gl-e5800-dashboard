@@ -31,7 +31,7 @@ check() {
 OUT="$TMP/out.txt"
 server_pid=""
 bad_pid=""
-# shellcheck disable=SC2317  # invoked via trap
+# shellcheck disable=SC2317,SC2329  # only ever called via trap
 cleanup() {
     [ -n "$server_pid" ] && kill "$server_pid" 2>/dev/null
     [ -n "$bad_pid" ] && kill "$bad_pid" 2>/dev/null
