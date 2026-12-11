@@ -151,8 +151,11 @@ jobs:
           # Rebuild both indexes over everything in the feed, not just today's
           # upload, so Packages and packages.adb stay complete.
           python3 "$GITHUB_WORKSPACE/packages/make-index.py" feed-repo
+          # --allow-untrusted is not optional: mkndx refuses a package without
+          # a signature from OpenWrt's build keys, and exits 99. A self-built
+          # index is unsigned for the same reason the package is.
           docker run --rm -v "$PWD/feed-repo:/feed" alpine:3.23 sh -c \
-            'apk mkndx -o /feed/packages.adb /feed/gl-e5800-dashboard-*.apk'
+            'apk mkndx --allow-untrusted -o /feed/packages.adb /feed/gl-e5800-dashboard-*.apk'
 
           cd feed-repo
           git add -A
