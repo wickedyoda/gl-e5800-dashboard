@@ -14,3 +14,6 @@ init.d/*             text eol=lf
 packages/control/*   text eol=lf
 
 *.png   binary
+
+# Panel notification blobs are raw framebuffer data (RGB565) -- never touch them.
+*.rgb565 binary

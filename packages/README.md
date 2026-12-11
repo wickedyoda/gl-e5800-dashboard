@@ -1,16 +1,29 @@
 # Building the .ipk
 
 This produces a real opkg package (`gl-e5800-dashboard_<version>_all.ipk`)
-that can be installed either with `opkg install` over SSH, or through
-LuCI's **System → Software → Upload Package...** with no SSH at all.
+that can be installed with `opkg install` over SSH, through LuCI's
+**System → Software → Upload Package...**, or from the project's opkg feed.
 
 ```sh
-./build.sh
+./build.sh [output-dir]      # default: this directory
 ```
 
 No OpenWrt SDK or cross-toolchain needed -- everything shipped is pure
 Python/shell, nothing to compile. Works with macOS's `bsdtar` and with GNU
 tar (Linux, or Git Bash on Windows).
+
+It writes three things:
+
+| file | purpose |
+|---|---|
+| `gl-e5800-dashboard_<version>_all.ipk` | the package |
+| `gl-e5800-dashboard_<version>_all.ipk.sha256` | checked by `install-router.sh` |
+| `no_pillow.rgb565` (in the payload) | pre-rendered "Pillow is missing" panel |
+
+**The version must agree in two places.** `control/control` says what opkg
+reports; `VERSION` in `src/dashboard.py` says what `--version` and `doctor.sh`
+report. `build.sh` refuses to build when they disagree, and the release
+workflow refuses to publish when either disagrees with the tag.
 
 **bsdtar and GNU tar spell the flags differently.** The script originally
 passed bsdtar's `--format=gnutar --uid=0 --gid=0 --uname=root
@@ -56,6 +69,11 @@ opkg involved) with an instruction to run `opkg install --nodeps
 python3-pillow` by hand if it's missing, rather than installed
 automatically from there.
 
+Since 3.3.0 this is only the last line of defence. `install-router.sh` runs
+the `--nodeps` install itself before installing the package, `toggle.sh`
+refuses to take the stock screen down without Pillow, and `run.sh` shows a
+notice on the panel rather than crash-looping back to the stock UI.
+
 ## What the scripts do
 
 - **postinst**: checks for Pillow (see above), sets executable bits,
@@ -75,3 +93,52 @@ automatically from there.
 Tested end-to-end against a real device for this project (install, remove
 while the dashboard was live to confirm the stock-UI fallback, reinstall)
 -- not just built and assumed correct.
+
+## The opkg feed
+
+`make-index.py` turns a directory of `.ipk` files into what opkg expects:
+
+```sh
+./build.sh ../dist
+python3 make-index.py ../dist
+python3 ../tests/check-index.py ../dist
+```
+
+That writes `Packages`, `Packages.gz`, `VERSION`, `latest.ipk` and
+`latest.ipk.sha256` next to the packages. A router then only needs:
+
+```sh
+echo "src/gz gl-e5800-dashboard https://raw.githubusercontent.com/<owner>/<repo>/feed" \
+  >> /etc/opkg/customfeeds.conf
+opkg update
+opkg install gl-e5800-dashboard
+```
+
+Every `.ipk` that has ever been published stays in the feed: opkg needs the
+older entries to recognise a newer version as an upgrade. The index is
+regenerated from the real artefacts (control file read out of each `.ipk`,
+sizes and hashes computed from the bytes), never from a hand-written list, and
+`tests/check-index.py` fails CI if the index and the files disagree.
+
+Output is deterministic (sorted, gzip mtime fixed), so rebuilding an unchanged
+feed produces no diff.
+
+## How releases are made
+
+`.github/workflows/release.yml`, triggered by pushing a tag:
+
+```sh
+git tag v3.3.0 && git push origin v3.3.0
+```
+
+It verifies the tag against `control/control` and `src/dashboard.py`, builds
+the package, attaches it (and its sha256) to the GitHub release, and pushes a
+refreshed index to the `feed` branch. No package is ever built on a developer
+machine for a release, so a release cannot drift from the tree it claims to be.
+
+`.github/workflows/ci.yml` runs on every push and pull request: shellcheck,
+`py_compile`, the `--version`-before-imports check, a full package build, the
+feed index check, and two sandboxed installer tests (`tests/sandbox-install.sh`,
+`tests/sandbox-install-pc.sh`) that run the real installer against a local feed
+and a stub `opkg` -- so the download/verify/install/uninstall path is exercised
+without hardware.

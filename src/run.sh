@@ -18,6 +18,20 @@ term_handler() {
 }
 trap term_handler TERM INT
 
+# An incomplete Python runtime -- in practice python3-pillow, the one dependency
+# opkg cannot resolve for us because of a libfreetype conflict with
+# gl-sdk4-screen-large -- used to mean three silent restarts and then a hand-back
+# to the stock UI, with the only clue in syslog. Show the reason on the panel
+# instead, then stop cleanly: the service stays enabled but idle, the stock UI is
+# untouched, and doctor.sh names the missing package.
+if ! python3 -c 'import numpy, PIL' 2>/dev/null; then
+    logger -t "$LOG_TAG" "python3-numpy/python3-pillow missing; showing notice on panel"
+    if [ -f /root/dashboard/no_pillow.rgb565 ] && [ -w /dev/fb0 ]; then
+        cat /root/dashboard/no_pillow.rgb565 > /dev/fb0 2>/dev/null || true
+    fi
+    exit 0
+fi
+
 fails=0
 # A run that lasted this long counts as healthy: the crash counter is
 # about "this build cannot start", not "this build has ever crashed".

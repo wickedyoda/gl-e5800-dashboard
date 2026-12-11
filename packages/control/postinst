@@ -8,20 +8,31 @@ set -e
 # inside another package's postinst deadlocks on that same lock. Check via
 # Python directly instead, and tell the user to run the one extra command
 # themselves if it's missing.
+#
+# Since 3.3.0 the failure is no longer silent: toggle.sh refuses to take the
+# stock screen down, and run.sh shows a notice on the panel, so this message
+# is a convenience for people watching the console rather than the only clue.
 if ! python3 -c "import PIL" 2>/dev/null; then
     cat <<'MSG'
 
 NOTE: python3-pillow isn't installed, and can't be pulled in automatically
-from here (see comment in postinst for why). Run this once before using
-the dashboard:
+from here (see the comment above). The dashboard cannot draw without it, so
+the screen will show a notice instead of starting. Fix it once:
 
   opkg install --nodeps python3-pillow
+
+Or install the way the README recommends, which handles this for you:
+  wget -qO- https://raw.githubusercontent.com/wickedyoda/gl-e5800-dashboard/main/install-router.sh | sh
 
 MSG
 fi
 
 chmod 755 /root/dashboard/*.py /root/dashboard/*.sh
 chmod 755 /etc/init.d/citydash /etc/init.d/homebutton
+# shipped data, not a program: the pre-rendered "Pillow is missing" panel
+if [ -f /root/dashboard/no_pillow.rgb565 ]; then
+    chmod 644 /root/dashboard/no_pillow.rgb565
+fi
 
 /etc/init.d/homebutton enable
 /etc/init.d/homebutton start
@@ -34,8 +45,12 @@ nothing has changed on the physical display yet.
 Preview first (renders to PNGs, does not touch the live screen):
   python3 /root/dashboard/dashboard.py --preview /root/dashboard/preview
 
+Check the device before trusting it with the panel:
+  /root/dashboard/doctor.sh
+
 When ready to switch the physical screen over:
   /root/dashboard/toggle.sh on
+  (a ~1s hold of the power button does the same thing, and switches back)
 
 To go back to the stock GL.iNet UI at any time:
   /root/dashboard/toggle.sh off

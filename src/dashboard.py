@@ -14,7 +14,28 @@ Usage:
   dashboard.py --calibrate  flash solid red/green/blue full-screen for
                           1s each, to verify the framebuffer colour
                           channel order on real hardware
+  dashboard.py --version  print the version and exit
+  dashboard.py --help     print this text and exit
 """
+import sys
+
+# Keep in sync with packages/control/control -- build.sh fails the build if the
+# two disagree, so a package can never be labelled with a version the code does
+# not carry.
+VERSION = "3.3.0"
+
+# Answer --version and --help *before* importing numpy and PIL. Those imports
+# are exactly what fails on an incompletely provisioned router, and an installer
+# or doctor asking "what is installed here?" must still get an answer rather
+# than an ImportError traceback.
+if __name__ == "__main__" and len(sys.argv) > 1:
+    if sys.argv[1] in ("-V", "--version"):
+        print(f"gl-e5800-dashboard {VERSION}")
+        raise SystemExit(0)
+    if sys.argv[1] in ("-h", "--help"):
+        print(__doc__.strip())
+        raise SystemExit(0)
+
 import json
 import math
 import os
@@ -23,7 +44,6 @@ import re
 import signal
 import struct
 import subprocess
-import sys
 import threading
 import time
 from datetime import datetime, timedelta
@@ -7121,11 +7141,18 @@ def mode_live():
 
 
 if __name__ == "__main__":
-    if "--preview" in sys.argv:
-        idx = sys.argv.index("--preview")
-        outdir = sys.argv[idx + 1] if len(sys.argv) > idx + 1 else "/tmp/dash_preview"
-        mode_preview(outdir)
-    elif "--calibrate" in sys.argv:
+    # Strict parsing: an unrecognised flag used to fall through to mode_live(),
+    # so `dashboard.py --version` before this was added would take over the
+    # framebuffer instead of printing anything. --version/--help are handled
+    # before the imports at the top of this file.
+    args = sys.argv[1:]
+    if not args:
+        mode_live()
+    elif args[0] == "--preview":
+        mode_preview(args[1] if len(args) > 1 else "/tmp/dash_preview")
+    elif args[0] == "--calibrate":
         mode_calibrate()
     else:
-        mode_live()
+        print(f"unknown argument: {args[0]}", file=sys.stderr)
+        print("try --help", file=sys.stderr)
+        sys.exit(2)

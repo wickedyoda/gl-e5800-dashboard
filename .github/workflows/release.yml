@@ -1,0 +1,127 @@
+name: release
+
+# Cut a release by pushing a tag that matches packages/control/control:
+#
+#   git tag v3.3.0 && git push origin v3.3.0
+#
+# The workflow builds the .ipk from the tagged tree, attaches it (plus its
+# sha256) to the GitHub release, and refreshes the `feed` branch that
+# install-router.sh and `opkg` read. Nothing is built on a developer machine,
+# so a release cannot differ from the source it claims to be.
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag to publish (e.g. v3.3.0). Must match packages/control/control.'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve and verify the version
+        id: v
+        run: |
+          tag="${{ github.event.inputs.tag || github.ref_name }}"
+          version="${tag#v}"
+          control=$(awk -F': ' '/^Version:/ {print $2}' packages/control/control)
+          code=$(sed -n 's/^VERSION = "\(.*\)"$/\1/p' src/dashboard.py | head -1)
+          if [ "$version" != "$control" ] || [ "$version" != "$code" ]; then
+            echo "refusing to publish a package that disagrees with itself" >&2
+            echo "  tag              : $version" >&2
+            echo "  control/control  : $control" >&2
+            echo "  src/dashboard.py : $code" >&2
+            exit 1
+          fi
+          {
+            echo "tag=$tag"
+            echo "version=$version"
+            echo "name=gl-e5800-dashboard_${version}_all.ipk"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Build and verify
+        run: |
+          ./packages/build.sh dist
+          python3 packages/make-index.py dist
+          python3 tests/check-index.py dist
+          ls -l dist
+
+      - name: Publish the GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          tag="${{ steps.v.outputs.tag }}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" dist/*.ipk dist/*.ipk.sha256 --clobber
+          else
+            gh release create "$tag" \
+              dist/*.ipk dist/*.ipk.sha256 \
+              --title "$tag" \
+              --generate-notes
+          fi
+
+      # The feed is a separate orphan branch so it never bloats main and opkg
+      # can point at a stable URL:
+      #   https://raw.githubusercontent.com/<owner>/<repo>/feed
+      - name: Publish the opkg feed
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          remote="https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git config --global user.name  "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if git ls-remote --exit-code --heads "$remote" feed >/dev/null 2>&1; then
+            git clone --depth 1 --branch feed "$remote" feed-repo
+          else
+            git clone --depth 1 "$remote" feed-repo
+            (
+              cd feed-repo
+              git checkout --orphan feed
+              git rm -rf . >/dev/null 2>&1 || true
+            )
+          fi
+
+          # Keep every published version in the feed: opkg needs the old entries
+          # to know a newer one is an upgrade rather than a first install.
+          cp dist/*.ipk dist/*.ipk.sha256 feed-repo/
+          python3 "$GITHUB_WORKSPACE/packages/make-index.py" feed-repo
+
+          cd feed-repo
+          git add -A
+          if git diff --cached --quiet; then
+            echo "feed already up to date"
+            exit 0
+          fi
+          git commit -m "feed: ${{ steps.v.outputs.version }}"
+          git push "$remote" HEAD:feed
+
+      - name: Summary
+        run: |
+          cat <<EOF >> "$GITHUB_STEP_SUMMARY"
+          ## gl-e5800-dashboard ${{ steps.v.outputs.version }}
+
+          - package: \`${{ steps.v.outputs.name }}\`
+          - release: ${{ github.server_url }}/${{ github.repository }}/releases/tag/${{ steps.v.outputs.tag }}
+          - feed:    https://raw.githubusercontent.com/${{ github.repository }}/feed/Packages
+
+          Install on the router:
+
+          \`\`\`sh
+          wget -qO- https://raw.githubusercontent.com/${{ github.repository }}/main/install-router.sh | sh
+          \`\`\`
+          EOF
